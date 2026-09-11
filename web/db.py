@@ -22,7 +22,6 @@ DEFAULT_MACHINES = [
     ("tokyo", "东京腾讯云", 0),
     ("shanghai", "上海阿里云", 1),
     ("m720q", "联想 M720Q", 2),
-    ("shin", "东京シンVPS", 3),
 ]
 
 # 首次启动时种入的默认路由：(machine, key, 大名, 上游 host, 上游 port)。
@@ -36,7 +35,6 @@ HOST_TO_MACHINE = {
     "127.0.0.1": "tokyo",
     "10.77.0.1": "tokyo",
     "10.77.0.2": "shanghai",
-    "10.77.0.3": "shin",
     "10.77.0.6": "m720q",
 }
 
