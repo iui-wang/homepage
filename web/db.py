@@ -22,6 +22,7 @@ DEFAULT_MACHINES = [
     ("tokyo", "东京腾讯云", 0),
     ("shanghai", "上海阿里云", 1),
     ("m720q", "联想 M720Q", 2),
+    ("ytnet", "东京yt.net", 6),
 ]
 
 # 首次启动时种入的默认路由：(machine, key, 大名, 上游 host, 上游 port)。

@@ -40,7 +40,7 @@ doc/add-site.md 接入新服务的操作文档（代理模式选择、curl 示�
 ### 关键设计点
 
 - **路由分发**：URL 两级结构 `/<machine>/<key>/<rest>`，catch-all 取前两段按 (machine, key) 查 routes 表（唯一约束同），查不到 404。每次请求实时查库，路由改动即时生效。
-- **机器 slug**：固定在 machines 表，种子清单见 db.py `DEFAULT_MACHINES`（tokyo / shanghai / m720q，启动时 INSERT OR IGNORE 只补缺失）。没有机器管理 API——新增机器要改 `DEFAULT_MACHINES` 或直接 INSERT 进库（生产库里的 shin 即手工补的）。
+- **机器 slug**：固定在 machines 表，种子清单见 db.py `DEFAULT_MACHINES`（tokyo / shanghai / m720q / ytnet，启动时 INSERT OR IGNORE 只补缺失）。没有机器管理 API——新增机器要改 `DEFAULT_MACHINES` 或直接 INSERT 进库（生产库里的 shin 即手工补的）。
 - **strip_prefix**：普通路由原路径透传（上游应用挂在 `/<machine>/<key>` 前缀下）；`strip_prefix=1` 剥掉两段前缀再转发，用于 code-server 等根路径服务。选模式见 doc/add-site.md。
 - **WebSocket 反代**：flask-sock 接浏览器（子协议固定协商 `tty`，25 秒 ping 保活），websocket-client 连上游（透传客户端子协议，连接超时 10 秒），双向 pump 保留 text/binary 帧型。与 HTTP 同前缀共存，Werkzeug 按 Upgrade 头分流。WS 转发同样注入身份头，但不记活跃记录。
 - **身份头注入（auth proxy）**：转发前剥掉客户端带来的 `X-Forwarded-User` / `X-Forwarded-User-Id` / `X-Forwarded-Admin`（防伪造），再注入当前登录用户的真实值。上游只监听内网、唯一入口是本门户，可直接信任这三个头，无需自建登录。
