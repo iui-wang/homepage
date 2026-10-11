@@ -610,8 +610,7 @@ def proxy(fullpath):
     }
     # 只向上游声明 gzip。若透传浏览器的 Accept-Encoding（含 br/zstd），上游
     # （如 code-server）可能返回 brotli/zstd 压缩体，而本环境未装 brotli/
-    # zstandard，requests 解压不了；下方又会剔除 Content-Encoding 头，浏览器
-    # 收到的就是乱码二进制。
+    # zstandard，解不了。gzip 响应不再解压——原样透传压缩字节（见下方）。
     fwd_headers["Accept-Encoding"] = "gzip"
     fwd_headers.update(identity_headers(g.user))
 
@@ -632,17 +631,19 @@ def proxy(fullpath):
             status=502,
         )
 
-    # requests 会自动解压带 Content-Encoding 的响应，此时保留上游的
-    # Content-Length 会与解压后的实体不一致；未压缩响应则必须透传长度。
-    # 例如豚鼠小屋的 BGM 加载条依赖 Content-Length 来计算下载进度。
-    excluded = HOP_BY_HOP | {"content-encoding"}
+    # gzip 原样透传（2026-10-11，#390 排查：analyzer 前端 MB 级 JSON 在公网链路
+    # 裸奔导致手机端加载分钟级）：requests 的 iter_content 会自动解压 gzip 再剔除
+    # Content-Encoding，浏览器只能收明文。改为读原始字节流（decode_content=False），
+    # Content-Encoding 与 Content-Length（压缩体长度）一并透传，浏览器自行解压。
+    # 上游仍只声明 gzip——透传浏览器的 br/zstd 声明会让上游返回本环境解不了的
+    # 压缩体，而现在即便上游gzip了我们也原样转发，不存在解压不了的中间态。
+    upstream.raw.decode_content = False
+    excluded = HOP_BY_HOP
     upstream_base = f"http://{route['upstream_host']}:{route['upstream_port']}"
     out_headers = []
     for k, v in upstream.headers.items():
         header_name = k.lower()
         if header_name in excluded:
-            continue
-        if header_name == "content-length" and "content-encoding" in upstream.headers:
             continue
         # 上游若返回指向自身内网地址的重定向（如 Werkzeug 严格斜杠 308），改写成
         # 相对路径，避免把 127.0.0.1:端口 这种内网地址泄露给外部浏览器。
@@ -654,7 +655,11 @@ def proxy(fullpath):
     # Content-Range 语义，手机的下载管理器才可在锁屏或断网后从已收位置续传。
     def stream_upstream():
         try:
-            yield from upstream.iter_content(chunk_size=64 * 1024)
+            while True:
+                chunk = upstream.raw.read(64 * 1024)
+                if not chunk:
+                    break
+                yield chunk
         finally:
             upstream.close()
 

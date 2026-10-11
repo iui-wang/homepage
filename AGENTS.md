@@ -32,21 +32,21 @@ web/logger.py   单例 logger；写 web/logs/（绝对路径，与 CWD 无关）
 web/templates/  login.html、index.html（SPA）、forbidden/notfound/upstream_error.html
 web/static/     app.js（全部前端逻辑）、style.css、PWA 图标与 site.webmanifest
 config.toml     启动配置（secret_key、admin 密码、监听、路径，配置项见 config.toml.example）——已 gitignore
-data/homepage.db  SQLite，首次启动自动建库种数据（默认路由 xiangyun、bill）
-deploy/         systemd 单元与 fail2ban 配置；也存放接入本门户的其他服务单元（code-server、ttyd 等）
+data/homepage.db  SQLite，首次启动自动建库种数据（默认路由 tokyo/xiangyun、tokyo/bill，仅 routes 表为空时种入）
+deploy/         homepage 的 systemd 单元与 fail2ban 配置；也存放接入本门户的其他服务单元（code-server、code-server-shanghai、filebrowser、garage-webui、ttyd）
 doc/add-site.md 接入新服务的操作文档（代理模式选择、curl 示例、权限分配、排障）
 ```
 
 ### 关键设计点
 
-- **路由分发**：URL 两级结构 `/<machine>/<key>/<rest>`，catch-all 取前两段按 (machine, key) 查 routes 表（唯一约束同），查不到 404。每次请求实时查库，路由改动即时生效。
-- **机器 slug**：固定在 machines 表，种子清单见 db.py `DEFAULT_MACHINES`（tokyo / shanghai / m720q / ytnet，启动时 INSERT OR IGNORE 只补缺失）。没有机器管理 API——新增机器要改 `DEFAULT_MACHINES` 或直接 INSERT 进库（生产库里的 shin 即手工补的）。
+- **路由分发**：URL 两级结构 `/<machine>/<key>/<rest>`，catch-all 取前两段按 (machine, key) 查 routes 表（唯一约束同），查不到 404。每次请求实时查库，路由改动即时生效。代理前校验 `user_can_see_route`，无权限渲染 forbidden.html 返回 403。
+- **机器 slug**：固定在 machines 表，种子清单见 db.py `DEFAULT_MACHINES`（tokyo / shanghai / m720q / ytnet，启动时 INSERT OR IGNORE 只补缺失，sort_order 允许留空档）。没有机器管理 API——新增机器要改 `DEFAULT_MACHINES` 或直接 INSERT 进库。注意 doc/add-site.md 里的机器清单已过时（还写着 shin，代码种子已改为 ytnet），以 db.py 为准。
 - **strip_prefix**：普通路由原路径透传（上游应用挂在 `/<machine>/<key>` 前缀下）；`strip_prefix=1` 剥掉两段前缀再转发，用于 code-server 等根路径服务。选模式见 doc/add-site.md。
 - **WebSocket 反代**：flask-sock 接浏览器（子协议固定协商 `tty`，25 秒 ping 保活），websocket-client 连上游（透传客户端子协议，连接超时 10 秒），双向 pump 保留 text/binary 帧型。与 HTTP 同前缀共存，Werkzeug 按 Upgrade 头分流。WS 转发同样注入身份头，但不记活跃记录。
 - **身份头注入（auth proxy）**：转发前剥掉客户端带来的 `X-Forwarded-User` / `X-Forwarded-User-Id` / `X-Forwarded-Admin`（防伪造），再注入当前登录用户的真实值。上游只监听内网、唯一入口是本门户，可直接信任这三个头，无需自建登录。
 - **真实客户端 IP**：只对回环对端（本机 Caddy）信任 `X-Forwarded-For` 首段，其余用对端 IP——盲目信任 XFF 会让攻击者伪造 IP 绕过 fail2ban。
-- **流式转发**：`stream=True` 逐块（64KB），连接超时 5 秒、单次读超时 300 秒（慢下载不被总时长掐断），保留 Range 的 206/Content-Range 语义。转发前强制 `Accept-Encoding: gzip`（环境未装 brotli/zstandard，透传浏览器的 br/zstd 声明会让上游返回解压不了的压缩体，剥掉 `Content-Encoding` 后浏览器看到乱码）。gzip 响应（requests 已解压）剔除 `Content-Length`，未压缩的透传（下载进度条依赖它）。上游返回指向自身内网地址的 `Location` 改写成相对路径，避免泄露内网地址。
-- **活跃记录**：只记 HTTP 代理流量，过滤 `/api/`、`/static/` 前缀、静态资源后缀及 `/login`、`/logout`、`/health`、`/favicon.ico`，只存路径前两段。合并键 username+path+ip+method 四元组完全相同，且距最新一条的 `start_ts` ≤60 秒则并入（累加 count、推进 end_ts），否则新开——单条最长只覆盖 60 秒。封顶 10 万条（超出删最旧）。
+- **流式转发**：`stream=True` 逐块（64KB，读 urllib3 原始字节流、不自动解压），连接超时 5 秒、单次读超时 300 秒（慢下载不被总时长掐断），保留 Range 的 206/Content-Range 语义。**gzip 原样透传**（2026-10-11 起）：转发前强制 `Accept-Encoding: gzip`，上游的 gzip 压缩字节连同 `Content-Encoding`/`Content-Length` 直接透传给浏览器（此前 requests 自动解压后明文转发，MB 级 JSON 在公网链路裸奔）；未压缩响应行为不变。`allow_redirects=False`，上游 3xx 原样回给浏览器；返回头里指向自身内网地址的 `Location` 改写成相对路径，避免泄露内网地址。流式只针对响应——请求体用 `request.get_data()` 一次性读入内存，大文件上传会先进内存。
+- **活跃记录**：记录首页 `/` 和 HTTP 代理流量（WS 不记），过滤 `/api/`、`/static/` 前缀、静态资源后缀及 `/login`、`/logout`、`/health`、`/favicon.ico`，只存路径前两段。合并键 username+path+ip+method 四元组完全相同，且距最新一条的 `start_ts` ≤60 秒则并入（累加 count、推进 end_ts），否则新开——单条最长只覆盖 60 秒。封顶 10 万条（超出删最旧）。
 - **卡片点击排序**：首页按近 72 小时点击数降序，相同按 `routes.sort_order`（list.sort 稳定排序）。点击只统计前端点卡片动作（`POST /api/track-click`，仅接受当前用户可见的 key），刻意不复用 active_log。记录按 username 分桶存纯内存（`_CLICKS`），不落库，重启清零——主人明确认可。
 - **会话时长**：存 settings 表（默认 30 天），`/api/settings` 改后立即生效（无需重启），取值 1~3650 天。每个请求都设 `session.permanent = True`。
 - **机器监控**：守护线程每 10 秒直接读 `/proc/stat`、`/proc/meminfo`、`statvfs('/')`（刻意不依赖 psutil）写 metrics 表，每小时清一次过期数据（保留 7 天）。debug 模式靠 `WERKZEUG_RUN_MAIN` 判重避免重载子进程双采。`/api/metrics?window=...`（1m~7d，见 `METRICS_WINDOWS`）按桶取均值降采样到 ≤400 点，仅 admin 可见。
@@ -70,7 +70,8 @@ systemctl restart fail2ban
 
 ## 注意事项
 
-- `config.toml`、`data/`、`logs/` 已 gitignore。`config.toml.example` 里的 `/root/...` 路径是旧的，实际部署在 `/home/wyw/homepage`，以 web/app.py 的 `DEFAULT_CONFIG` 和 deploy/homepage.service 为准。
+- `config.toml`、`data/`、`logs/` 已 gitignore。`config.toml.example` 里的 `/root/...` 路径是旧的，实际部署在 `/home/wyw/homepage`，以 web/app.py 的 `DEFAULT_CONFIG` 和 deploy/homepage.service 为准。auth.log 路径由 config.toml 的 `paths.auth_log` 决定，必须与 deploy/homepage-jail.local 的 logpath（`/home/wyw/homepage/logs/auth.log`）一致，否则 fail2ban 读不到日志。
+- web/logger.py 里硬编码了 chat 告警机器人的明文 key（`CHAT_KEY`），它已进入 git 历史；改 logger.py 时留意这一点。
 - 新增路由 key 不能撞 `RESERVED_ROUTE_KEYS`（web/db.py）。上游服务必须绑 `127.0.0.1`，直接对公网监听会绕过登录门。
 - `routes_repo/` 是未接入的半成品：app.py 末尾注释提到的 `setup_routes_repo()` 在代码中不存在，目录内容没有任何加载器引用；`sys.modules["app"]` 别名保留即可（无副作用）。
 - 登录接口同时接受 JSON 和表单提交，curl 测试时两种都行。
