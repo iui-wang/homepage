@@ -639,6 +639,10 @@ def proxy(fullpath):
     # 压缩体，而现在即便上游gzip了我们也原样转发，不存在解压不了的中间态。
     upstream.raw.decode_content = False
     excluded = HOP_BY_HOP
+    if 300 <= upstream.status_code < 400:
+        # 重定向由 Location 驱动。上游声明长度与 requests 实际流不一致时，
+        # 透传 Content-Length 会让客户端等待不存在的响应体并重置连接。
+        excluded = excluded | {"content-length"}
     upstream_base = f"http://{route['upstream_host']}:{route['upstream_port']}"
     out_headers = []
     for k, v in upstream.headers.items():

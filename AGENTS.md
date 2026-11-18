@@ -21,7 +21,7 @@ tail -f web/logs/web.log           # logger.py 结构化日志（每日午夜滚
 tail -f logs/auth.log              # 登录失败记录，fail2ban 读它
 ```
 
-依赖（用同一 conda 环境的 pip）：`pip install flask flask-sock requests websocket-client`
+依赖（用同一 conda 环境的 pip；需 Python 3.11+，代码用了 tomllib）：`pip install flask flask-sock requests websocket-client`
 
 ## 架构
 
@@ -45,7 +45,7 @@ doc/add-site.md 接入新服务的操作文档（代理模式选择、curl 示�
 - **WebSocket 反代**：flask-sock 接浏览器（子协议固定协商 `tty`，25 秒 ping 保活），websocket-client 连上游（透传客户端子协议，连接超时 10 秒），双向 pump 保留 text/binary 帧型。与 HTTP 同前缀共存，Werkzeug 按 Upgrade 头分流。WS 转发同样注入身份头，但不记活跃记录。
 - **身份头注入（auth proxy）**：转发前剥掉客户端带来的 `X-Forwarded-User` / `X-Forwarded-User-Id` / `X-Forwarded-Admin`（防伪造），再注入当前登录用户的真实值。上游只监听内网、唯一入口是本门户，可直接信任这三个头，无需自建登录。
 - **真实客户端 IP**：只对回环对端（本机 Caddy）信任 `X-Forwarded-For` 首段，其余用对端 IP——盲目信任 XFF 会让攻击者伪造 IP 绕过 fail2ban。
-- **流式转发**：`stream=True` 逐块（64KB，读 urllib3 原始字节流、不自动解压），连接超时 5 秒、单次读超时 300 秒（慢下载不被总时长掐断），保留 Range 的 206/Content-Range 语义。**gzip 原样透传**（2026-10-11 起）：转发前强制 `Accept-Encoding: gzip`，上游的 gzip 压缩字节连同 `Content-Encoding`/`Content-Length` 直接透传给浏览器（此前 requests 自动解压后明文转发，MB 级 JSON 在公网链路裸奔）；未压缩响应行为不变。`allow_redirects=False`，上游 3xx 原样回给浏览器；返回头里指向自身内网地址的 `Location` 改写成相对路径，避免泄露内网地址。流式只针对响应——请求体用 `request.get_data()` 一次性读入内存，大文件上传会先进内存。
+- **流式转发**：`stream=True` 逐块（64KB，读 urllib3 原始字节流、不自动解压），连接超时 5 秒、单次读超时 300 秒（慢下载不被总时长掐断），保留 Range 的 206/Content-Range 语义。转发前强制 `Accept-Encoding: gzip`（透传浏览器的 br/zstd 声明会让上游返回本环境解不了的压缩体），上游的 gzip 压缩字节连同 `Content-Encoding`/`Content-Length` 原样透传给浏览器；未压缩响应行为不变。`allow_redirects=False`，上游 3xx 的状态与 `Location` 回给浏览器，但不透传 `Content-Length`（改由 Werkzeug chunked，避免上游声明长度与实际流不一致时客户端等待缺失响应体）；指向自身内网地址的 `Location` 改写成相对路径，避免泄露内网地址。流式只针对响应——请求体用 `request.get_data()` 一次性读入内存，大文件上传会先进内存。
 - **活跃记录**：记录首页 `/` 和 HTTP 代理流量（WS 不记），过滤 `/api/`、`/static/` 前缀、静态资源后缀及 `/login`、`/logout`、`/health`、`/favicon.ico`，只存路径前两段。合并键 username+path+ip+method 四元组完全相同，且距最新一条的 `start_ts` ≤60 秒则并入（累加 count、推进 end_ts），否则新开——单条最长只覆盖 60 秒。封顶 10 万条（超出删最旧）。
 - **卡片点击排序**：首页按近 72 小时点击数降序，相同按 `routes.sort_order`（list.sort 稳定排序）。点击只统计前端点卡片动作（`POST /api/track-click`，仅接受当前用户可见的 key），刻意不复用 active_log。记录按 username 分桶存纯内存（`_CLICKS`），不落库，重启清零——主人明确认可。
 - **会话时长**：存 settings 表（默认 30 天），`/api/settings` 改后立即生效（无需重启），取值 1~3650 天。每个请求都设 `session.permanent = True`。
@@ -70,7 +70,7 @@ systemctl restart fail2ban
 
 ## 注意事项
 
-- `config.toml`、`data/`、`logs/` 已 gitignore。`config.toml.example` 里的 `/root/...` 路径是旧的，实际部署在 `/home/wyw/homepage`，以 web/app.py 的 `DEFAULT_CONFIG` 和 deploy/homepage.service 为准。auth.log 路径由 config.toml 的 `paths.auth_log` 决定，必须与 deploy/homepage-jail.local 的 logpath（`/home/wyw/homepage/logs/auth.log`）一致，否则 fail2ban 读不到日志。
+- `config.toml.example` 里的 `/root/...` 路径是旧的，实际部署在 `/home/wyw/homepage`，以 web/app.py 的 `DEFAULT_CONFIG` 和 deploy/homepage.service 为准。auth.log 路径由 config.toml 的 `paths.auth_log` 决定，必须与 deploy/homepage-jail.local 的 logpath（`/home/wyw/homepage/logs/auth.log`）一致，否则 fail2ban 读不到日志。
 - web/logger.py 里硬编码了 chat 告警机器人的明文 key（`CHAT_KEY`），它已进入 git 历史；改 logger.py 时留意这一点。
 - 新增路由 key 不能撞 `RESERVED_ROUTE_KEYS`（web/db.py）。上游服务必须绑 `127.0.0.1`，直接对公网监听会绕过登录门。
 - `routes_repo/` 是未接入的半成品：app.py 末尾注释提到的 `setup_routes_repo()` 在代码中不存在，目录内容没有任何加载器引用；`sys.modules["app"]` 别名保留即可（无副作用）。
