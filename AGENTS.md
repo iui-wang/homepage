@@ -4,13 +4,13 @@ AI 智能体在本仓库工作时的项目说明，与代码保持一致，以�
 
 ## 项目简介
 
-反向代理路由门户：登录门 + 用户/路由管理 + 活跃记录 + 机器监控。Flask 后端 + 原生 JS SPA，SQLite 存储。它是所有上游服务（只监听内网）的唯一公网入口。代码在本机（联想 M720Q）维护，生产部署在上海阿里云：域名 ui-chan.cn，Caddy HTTPS :443 反代到本服务。
+反向代理路由门户：登录门 + 用户/路由管理 + 活跃记录 + 机器监控。Flask 后端 + 原生 JS SPA，SQLite 存储。它是所有上游服务（只监听内网）的唯一公网入口，Caddy HTTPS :443 反代到本服务。代码在本机（联想 M720Q）维护；部署在上海阿里云（sh.ui-chan.cn，新实例）和香港（ui-chan.cn，迁移期继续运行）。本机只放代码，venv、config.toml、data/、logs/ 只存在于部署机。
 
 ## 启动与运行
 
 ```bash
-# 直接运行（conda 环境 homepage；追加 --debug 开调试模式；--host/--port 可覆盖配置）
-/home/wyw/miniconda3/envs/homepage/bin/python web/app.py --config config.toml
+# 直接运行（项目内 venv；追加 --debug 开调试模式；--host/--port 可覆盖配置）
+/home/wyw/homepage/venv/bin/python web/app.py --config config.toml
 
 # systemd（User=root，工作目录 web/，stdout/stderr 追加到 /var/log/homepage-web.log）
 systemctl restart homepage && journalctl -u homepage -f
@@ -21,7 +21,7 @@ tail -f web/logs/web.log           # logger.py 结构化日志（每日午夜滚
 tail -f logs/auth.log              # 登录失败记录，fail2ban 读它
 ```
 
-依赖（用同一 conda 环境的 pip；需 Python 3.11+，代码用了 tomllib）：`pip install flask flask-sock requests websocket-client`
+依赖装进项目内 venv 的 pip（需 Python 3.11+，代码用了 tomllib）：`pip install flask flask-sock requests websocket-client`
 
 ## 架构
 
