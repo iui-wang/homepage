@@ -8,8 +8,7 @@
 日志默认写到本文件同级的 logs/ 目录，每个 name 一个 <name>.log。
 如需改目录，设置环境变量 LOG_DIR，或直接改下面的 LOG_DIR。
 
-ERROR 及以上的日志会经 chat 告警机器人私聊发给 admin（ChatAlertHandler），
-配置写死在下面的常量里；发送用标准库 urllib，失败静默，不影响业务。
+ERROR 及以上日志通过集群内网提交至 OPC 告警入口。
 """
 
 import json
@@ -17,7 +16,6 @@ import logging
 import os
 import socket
 import sys
-import time
 import traceback
 import urllib.request
 from logging.handlers import TimedRotatingFileHandler
@@ -25,58 +23,48 @@ from pathlib import Path
 
 LOG_DIR = Path(os.environ.get("LOG_DIR", Path(__file__).resolve().parent / "logs"))
 
-# chat 告警配置：告警机器人（chat user_id 102）的 key 与 admin 的 user_id
-CHAT_HTTP_BASE = "http://10.77.0.2:5001"
-CHAT_KEY = "d6b1d94e-9fd0-4be1-bd02-9f70aed14c86"
-CHAT_ADMIN_USER_ID = 1
-ALERT_WINDOW_SECONDS = 600  # 滑动窗口：10 分钟
-ALERT_MAX_MESSAGES = 20  # 窗口内最多发 20 条
+OPC_ALERT_URL = "http://opc-host:18952/api/alerts"
 ALERT_TIMEOUT_SECONDS = 5
 
 _loggers: dict[str, logging.Logger] = {}
 
 
-class ChatAlertHandler(logging.Handler):
-    """ERROR 及以上日志经 chat 告警机器人发给 admin；发送失败静默，避免递归。"""
+class OpcAlertHandler(logging.Handler):
+    """将 ERROR 和 CRITICAL 日志上报到 OPC。"""
 
-    def __init__(self) -> None:
+    def __init__(self, endpoint: str = "") -> None:
         super().__init__(level=logging.ERROR)
-        self._sent_at: list[float] = []
-
-    def _allowed(self) -> bool:
-        now = time.monotonic()
-        self._sent_at = [t for t in self._sent_at if now - t < ALERT_WINDOW_SECONDS]
-        if len(self._sent_at) >= ALERT_MAX_MESSAGES:
-            return False
-        self._sent_at.append(now)
-        return True
+        self.endpoint = endpoint or os.environ.get("OPC_ALERT_URL") or OPC_ALERT_URL
 
     def emit(self, record: logging.LogRecord) -> None:
-        if not self._allowed():
-            return
-        text = (
-            f"[{record.name}] error 告警\n"
-            f"时间：{time.strftime('%Y-%m-%d %H:%M:%S', time.localtime(record.created))}\n"
-            f"机器：{socket.gethostname()}\n"
-            f"cwd：{os.getcwd()}\n"
-            f"位置：{record.filename}:{record.lineno} ({record.funcName})\n"
-            f"信息：{record.getMessage()}"
-        )
-        if record.exc_info:
-            text += "\n" + "".join(traceback.format_exception(*record.exc_info)).rstrip()
         try:
+            hostname = socket.gethostname()
+            message = (
+                f"[{record.name}] {record.getMessage()}\n"
+                f"机器：{hostname}\n"
+                f"位置：{record.pathname}:{record.lineno} ({record.funcName})"
+            )
+            if record.exc_info:
+                message += "\n\n" + "".join(
+                    traceback.format_exception(*record.exc_info)
+                ).rstrip()
             payload = json.dumps(
-                {"to_user_id": CHAT_ADMIN_USER_ID, "content": text}
+                {
+                    "dedep_key": f"{hostname}:{record.name}:{record.pathname}:{record.lineno}",
+                    "level": "critical" if record.levelno >= logging.CRITICAL else "error",
+                    "message": message,
+                }
             ).encode("utf-8")
-            req = urllib.request.Request(
-                f"{CHAT_HTTP_BASE}/api/messages?key={CHAT_KEY}",
+            request = urllib.request.Request(
+                self.endpoint,
                 data=payload,
                 headers={"Content-Type": "application/json"},
                 method="POST",
             )
-            with urllib.request.urlopen(req, timeout=ALERT_TIMEOUT_SECONDS) as resp:
-                resp.read()
-        except Exception:
+            with urllib.request.urlopen(request, timeout=ALERT_TIMEOUT_SECONDS):
+                pass
+        except (OSError, ValueError):
+            # 日志文件和控制台已记录原事件，网络故障不影响业务。
             pass
 
 
@@ -111,7 +99,7 @@ def get_logger(name: str, log_backup_days: int = 14) -> logging.Logger:
     logger.addHandler(stream_handler)
     # pytest 进程内不挂告警 handler：测试里的 error 路径不该惊动 admin
     if "pytest" not in sys.modules:
-        logger.addHandler(ChatAlertHandler())
+        logger.addHandler(OpcAlertHandler())
 
     _loggers[name] = logger
     return logger
