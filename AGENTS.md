@@ -42,7 +42,7 @@ doc/add-site.md 接入新服务的操作文档（代理模式选择、curl 示�
 ### 关键设计点
 
 - **路由分发**：URL 为 `/<machine>/<key>/<rest>` 两级结构，catch-all 取前两段按 (machine, key) 查 routes 表（唯一约束同），每次请求实时查库，路由改动即时生效。查不到 404，无权限渲染 forbidden.html 返回 403。
-- **机器 slug**：固定在 machines 表，种子清单见 db.py `DEFAULT_MACHINES`（INSERT OR IGNORE 只补缺失）。没有机器管理 API——新增机器改 `DEFAULT_MACHINES` 或直接 INSERT 进库。doc/add-site.md 的机器清单已过时（还写着 shin），以 db.py 为准。
+- **机器 slug**：固定在 machines 表，种子清单见 db.py `DEFAULT_MACHINES`（INSERT OR IGNORE 只补缺失）。没有机器管理 API——新增机器改 `DEFAULT_MACHINES` 或直接 INSERT 进库。doc/add-site.md 里的机器清单已过时，以 db.py 为准。
 - **strip_prefix**：普通路由原路径透传（上游应用挂在 `/<machine>/<key>` 前缀下）；`strip_prefix=1` 剥掉两段前缀再转发，用于 code-server 等根路径服务。选模式见 doc/add-site.md。
 - **身份头注入（auth proxy）**：转发前剥掉客户端带来的 `X-Forwarded-User` / `X-Forwarded-User-Id` / `X-Forwarded-Admin`（防伪造），再注入当前登录用户的真实值。上游只监听内网、唯一入口是本门户，可直接信任这三个头，无需自建登录。
 - **真实客户端 IP**：只对回环对端（本机 Caddy）信任 `X-Forwarded-For` 首段，其余用对端 IP——盲目信任 XFF 会让攻击者伪造 IP 绕过 fail2ban。
