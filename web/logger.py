@@ -50,7 +50,7 @@ class OpcAlertHandler(logging.Handler):
                 ).rstrip()
             payload = json.dumps(
                 {
-                    "dedep_key": f"{hostname}:{record.name}:{record.pathname}:{record.lineno}",
+                    "dedup_key": f"{hostname}:{record.name}:{record.pathname}:{record.lineno}",
                     "level": "critical" if record.levelno >= logging.CRITICAL else "error",
                     "message": message,
                 }

@@ -4,7 +4,7 @@
 
 ## 项目简介
 
-反向代理路由门户：登录门 + 用户/路由管理 + 活跃记录 + 机器监控。Flask 后端 + 原生 JS SPA，SQLite 存储。它是所有上游服务（只监听内网）的唯一公网入口，Caddy HTTPS :443 反代到本服务。
+反向代理路由门户：登录门 + 用户/路由管理 + 活跃记录 + 机器监控。Flask 后端 + 原生 JS SPA，SQLite 存储。监听 0.0.0.0:80，是所有上游服务（只绑 127.0.0.1）的唯一公网入口；本机 Caddy 收 HTTPS :443 反代到本服务。
 
 代码在本机（联想 M720Q）维护；部署在上海阿里云（sh.ui-chan.cn）和香港（ui-chan.cn）。本机只有代码——venv、config.toml、data/、logs/ 只存在于部署机。
 
@@ -23,7 +23,7 @@ tail -f web/logs/web.log            # logger.py 结构化日志（每日滚动�
 tail -f logs/auth.log               # 登录失败记录，fail2ban 读它
 ```
 
-依赖（需 Python 3.11+，代码用了 tomllib）：`pip install flask flask-sock requests websocket-client`
+依赖（需 Python 3.11+，代码用了 tomllib；无 requirements.txt）：`pip install flask flask-sock requests websocket-client`
 
 ## 架构
 
@@ -49,7 +49,7 @@ doc/add-site.md 接入新服务的操作文档（代理模式选择、curl 示�
 - **HTTP 反代**：响应流式逐块转发（64KB 原始字节流，连接 5s / 单次读 300s 超时，保留 Range 的 206/Content-Range 语义）。转发前强制 `Accept-Encoding: gzip`，上游的 gzip 字节连同 Content-Encoding/Content-Length 原样透传给浏览器。上游 3xx 不透传 Content-Length（改由 Werkzeug chunked），指向内网地址的 Location 改写成相对路径。流式只针对响应——请求体一次性读入内存，大文件上传会先进内存。
 - **WebSocket 反代**：flask-sock 接浏览器，websocket-client 连上游，双向 pump 保留 text/binary 帧型，与 HTTP 同前缀共存。同样注入身份头，但不记活跃记录。
 - **活跃记录**：记录首页 `/` 和 HTTP 代理流量（WS 不记），过滤 `/api/`、`/static/` 前缀、静态资源后缀及 `/login`、`/logout`、`/health`、`/favicon.ico`，只存路径前两段。username+path+ip+method 四元组相同且距最新一条 start_ts ≤60 秒则合并（累加 count、推进 end_ts），单条最长只覆盖 60 秒。封顶 10 万条，超出删最旧。
-- **卡片点击排序**：首页按近 72 小时点击数降序，相同按 `routes.sort_order`。点击只统计前端点卡片动作（`POST /api/track-click`，仅接受当前用户可见的 key）。记录按 username 分桶存纯内存（`_CLICKS`），不落库，重启清零——主人明确认可。
+- **卡片点击排序**：首页按近 72 小时点击数降序，相同按 `routes.sort_order`。点击只统计前端点卡片动作（`POST /api/track-click`，仅接受当前用户可见的 key）。记录按 username 分桶存纯内存（`_CLICKS`），刻意不落库，重启清零。
 - **会话时长**：存 settings 表（默认 30 天，取值 1~3650 天），`/api/settings` 改后立即生效，无需重启。
 - **机器监控**：守护线程每 10 秒直接读 `/proc/stat`、`/proc/meminfo`、`statvfs('/')`（刻意不依赖 psutil）写 metrics 表，保留 7 天。`/api/metrics?window=...`（1m~7d，见 `METRICS_WINDOWS`）按桶取均值降采样到 ≤400 点，仅 admin 可见。debug 模式靠 `WERKZEUG_RUN_MAIN` 判重避免重载子进程双采。
 - **admin 密码**：以 config.toml 的 `admin_initial_password` 为唯一来源，每次启动 `init_db` 同步覆盖到库；admin 通过 UI/API 改密会被拒绝（403），改 config.toml 后重启生效。
@@ -73,8 +73,8 @@ systemctl restart fail2ban
 ## 注意事项
 
 - `config.toml.example` 里的 `/root/...` 路径是旧的，实际部署在 `/home/wyw/homepage`，以 web/app.py 的 `DEFAULT_CONFIG` 和 deploy/homepage.service 为准。
-- 上游服务必须绑 `127.0.0.1`，直接对公网监听会绕过登录门。
-- `routes_repo/` 是未接入的半成品，没有任何加载器引用它；app.py 末尾的 `sys.modules["app"]` 别名保留即可（无副作用）。
+- 上游服务绑 `127.0.0.1`；直接对公网监听会绕过登录门。
+- `routes_repo/` 是未接入的半成品，没有任何加载器引用它；app.py 末尾的 `sys.modules["app"]` 别名为其动态加载预留，保留即可（无副作用）。
 
 ## 操作文档
 
