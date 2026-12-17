@@ -12,3 +12,9 @@ admin_initial_password = "CHANGE_ME_STRONG_PASSWORD"
 [paths]
 db = "/root/homepage/data/homepage.db"
 auth_log = "/root/homepage/logs/auth.log"
+
+# ai-memory Trusted Proxy Identity：按 machine/key 配置，代理令牌文件权限设为 600。
+# root_issuer 与这里的 issuer 一致，root_subject 对应 Homepage 用户名即可继承 root。
+# [memory_actor_proxy."m720q/ai-memory"]
+# bearer_token_file = "/home/wyw/homepage/ai-memory-actor-proxy.token"
+# issuer = "https://sh.ui-chan.cn"

@@ -57,7 +57,12 @@ HOP_BY_HOP = {
 
 # 转发给上游的登录用户身份头（auth proxy 模式）。上游只监听内网、唯一入口是
 # homepage，因此可信任这些头；客户端带来的同名头一律剥掉，防伪造。
-IDENTITY_HEADER_NAMES = {"x-forwarded-user", "x-forwarded-user-id", "x-forwarded-admin"}
+IDENTITY_HEADER_NAMES = {
+    "x-forwarded-user", "x-forwarded-user-id", "x-forwarded-admin",
+    "x-memory-actor-user", "x-memory-actor-issuer", "x-memory-actor-sub",
+}
+
+_MEMORY_ACTOR_PROXIES = {}
 
 
 def identity_headers(user: dict) -> dict:
@@ -65,6 +70,18 @@ def identity_headers(user: dict) -> dict:
         "X-Forwarded-User": user["username"],
         "X-Forwarded-User-Id": str(user["id"]),
         "X-Forwarded-Admin": "1" if user["is_admin"] else "0",
+    }
+
+
+def memory_actor_headers(machine: str, key: str, user: dict) -> dict:
+    proxy = _MEMORY_ACTOR_PROXIES.get(f"{machine}/{key}")
+    if proxy is None:
+        return {}
+    return {
+        "Authorization": f"Bearer {proxy['token']}",
+        "X-Memory-Actor-Issuer": proxy["issuer"],
+        "X-Memory-Actor-Sub": user["username"],
+        "X-Memory-Actor-User": user["username"],
     }
 
 # 反代连接超时与单次读取超时（秒）。响应体采用流式转发，下载大文件时不会因为
@@ -613,6 +630,7 @@ def proxy(fullpath):
     # zstandard，解不了。gzip 响应不再解压——原样透传压缩字节（见下方）。
     fwd_headers["Accept-Encoding"] = "gzip"
     fwd_headers.update(identity_headers(g.user))
+    fwd_headers.update(memory_actor_headers(machine, key, g.user))
 
     try:
         upstream = requests.request(
@@ -706,12 +724,14 @@ def ws_proxy(ws, fullpath):
     proto_header = request.headers.get("Sec-WebSocket-Protocol", "")
     client_protocols = [p.strip() for p in proto_header.split(",") if p.strip()]
 
+    upstream_headers = identity_headers(user)
+    upstream_headers.update(memory_actor_headers(machine, key, user))
     try:
         upstream = wsclient.create_connection(
             target,
             subprotocols=client_protocols or None,
             timeout=10,
-            header=identity_headers(user),
+            header=upstream_headers,
         )
     except Exception as exc:
         logger.warning("WS 上游连接失败 route=%s/%s target=%s err=%s", machine, key, target, exc)
@@ -768,6 +788,18 @@ def load_config(path: str) -> dict:
         return tomllib.load(f)
 
 
+def load_memory_actor_proxies(entries: dict) -> dict:
+    proxies = {}
+    for route, entry in entries.items():
+        with open(entry["bearer_token_file"], encoding="utf-8") as f:
+            token = f.read().strip()
+        issuer = entry["issuer"].strip()
+        if not token or not issuer:
+            raise ValueError(f"memory_actor_proxy.{route} 的令牌和 issuer 均须非空")
+        proxies[route] = {"token": token, "issuer": issuer}
+    return proxies
+
+
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--config", default=DEFAULT_CONFIG, help="配置文件路径。default=%(default)s")
@@ -778,9 +810,10 @@ def parse_args() -> argparse.Namespace:
 
 
 def main() -> None:
-    global _AUTH_LOG_PATH, _SESSION_DAYS
+    global _AUTH_LOG_PATH, _MEMORY_ACTOR_PROXIES, _SESSION_DAYS
     args = parse_args()
     config = load_config(args.config)
+    _MEMORY_ACTOR_PROXIES = load_memory_actor_proxies(config.get("memory_actor_proxy", {}))
 
     db.configure(config["paths"]["db"])
     db.init_db(config["security"]["admin_initial_password"])

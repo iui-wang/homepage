@@ -136,6 +136,20 @@ curl -s -b /tmp/hp_cookie.txt -o /dev/null -w "%{http_code}" http://127.0.0.1/to
 
 ---
 
+## ai-memory 可信身份代理
+
+需要复用 Homepage 登录态时，在 `config.toml` 增加：
+
+```toml
+[memory_actor_proxy."m720q/ai-memory"]
+bearer_token_file = "/home/wyw/homepage/ai-memory-actor-proxy.token"
+issuer = "https://sh.ui-chan.cn"
+```
+
+令牌文件权限设为 `600`，内容与 ai-memory 的 `AI_MEMORY_AUTH__ACTOR_PROXY_BEARER_TOKEN` 一致。ai-memory 配置相同的 `root_issuer`，并将 `root_subject` 设为 Homepage 管理员用户名。Homepage 会剥离客户端的 `X-Memory-Actor-*` 头，再以当前登录用户身份转发。
+
+---
+
 ## 常见问题
 
 **Q: 返回 502 Bad Gateway**

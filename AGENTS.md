@@ -11,8 +11,8 @@
 ## 启动与运行（在部署机上执行）
 
 ```bash
-# 直接运行（项目内 venv；--debug 开调试；--host/--port 覆盖配置）
-/home/wyw/homepage/venv/bin/python web/app.py --config config.toml
+# 直接运行（项目内 venv；默认读 /home/wyw/homepage/config.toml；--debug 开调试；--host/--port 覆盖配置）
+/home/wyw/homepage/venv/bin/python web/app.py
 
 # systemd
 systemctl restart homepage && journalctl -u homepage -f
@@ -44,10 +44,10 @@ doc/add-site.md 接入新服务的操作文档（代理模式选择、curl 示�
 - **路由分发**：URL 为 `/<machine>/<key>/<rest>` 两级结构，catch-all 取前两段按 (machine, key) 查 routes 表（唯一约束同），每次请求实时查库，路由改动即时生效。查不到 404，无权限渲染 forbidden.html 返回 403。
 - **机器 slug**：固定在 machines 表，种子清单见 db.py `DEFAULT_MACHINES`（INSERT OR IGNORE 只补缺失）。没有机器管理 API——新增机器改 `DEFAULT_MACHINES` 或直接 INSERT 进库。doc/add-site.md 里的机器清单已过时，以 db.py 为准。
 - **strip_prefix**：普通路由原路径透传（上游应用挂在 `/<machine>/<key>` 前缀下）；`strip_prefix=1` 剥掉两段前缀再转发，用于 code-server 等根路径服务。选模式见 doc/add-site.md。
-- **身份头注入（auth proxy）**：转发前剥掉客户端带来的 `X-Forwarded-User` / `X-Forwarded-User-Id` / `X-Forwarded-Admin`（防伪造），再注入当前登录用户的真实值。上游只监听内网、唯一入口是本门户，可直接信任这三个头，无需自建登录。
+- **身份头注入（auth proxy）**：转发前剥掉客户端带来的 `X-Forwarded-User` / `X-Forwarded-User-Id` / `X-Forwarded-Admin` / `X-Memory-Actor-*`（防伪造），再注入当前登录用户的真实值。上游只监听内网、唯一入口是本门户，可直接信任这些头，无需自建登录。ai-memory 路由还可在 `[memory_actor_proxy."<machine>/<key>"]` 配置 `bearer_token_file` 与 `issuer`，Homepage 会覆盖 `Authorization` 并注入 `X-Memory-Actor-Issuer/Sub/User`，实现 Trusted Proxy Identity；ai-memory 的 `root_issuer` 与 `root_subject=<Homepage用户名>` 决定 root 映射。
 - **真实客户端 IP**：只对回环对端（本机 Caddy）信任 `X-Forwarded-For` 首段，其余用对端 IP——盲目信任 XFF 会让攻击者伪造 IP 绕过 fail2ban。
 - **HTTP 反代**：响应流式逐块转发（64KB 原始字节流，连接 5s / 单次读 300s 超时，保留 Range 的 206/Content-Range 语义）。转发前强制 `Accept-Encoding: gzip`，上游的 gzip 字节连同 Content-Encoding/Content-Length 原样透传给浏览器。上游 3xx 不透传 Content-Length（改由 Werkzeug chunked），指向内网地址的 Location 改写成相对路径。流式只针对响应——请求体一次性读入内存，大文件上传会先进内存。
-- **WebSocket 反代**：flask-sock 接浏览器，websocket-client 连上游，双向 pump 保留 text/binary 帧型，与 HTTP 同前缀共存。同样注入身份头，但不记活跃记录。
+- **WebSocket 反代**：flask-sock 接浏览器，websocket-client 连上游，双向 pump 保留 text/binary 帧型，透传客户端子协议（兼容 ttyd 的 `tty`），与 HTTP 同前缀共存。同样注入身份头，但不记活跃记录。
 - **活跃记录**：记录首页 `/` 和 HTTP 代理流量（WS 不记），过滤 `/api/`、`/static/` 前缀、静态资源后缀及 `/login`、`/logout`、`/health`、`/favicon.ico`，只存路径前两段。username+path+ip+method 四元组相同且距最新一条 start_ts ≤60 秒则合并（累加 count、推进 end_ts），单条最长只覆盖 60 秒。封顶 10 万条，超出删最旧。
 - **卡片点击排序**：首页按近 72 小时点击数降序，相同按 `routes.sort_order`。点击只统计前端点卡片动作（`POST /api/track-click`，仅接受当前用户可见的 key）。记录按 username 分桶存纯内存（`_CLICKS`），刻意不落库，重启清零。
 - **会话时长**：存 settings 表（默认 30 天，取值 1~3650 天），`/api/settings` 改后立即生效，无需重启。
@@ -72,7 +72,7 @@ systemctl restart fail2ban
 
 ## 注意事项
 
-- `config.toml.example` 里的 `/root/...` 路径是旧的，实际部署在 `/home/wyw/homepage`，以 web/app.py 的 `DEFAULT_CONFIG` 和 deploy/homepage.service 为准。
+- `config.toml.example` 里的 `/root/...` 路径与「首次启动据此创建 admin 账号」注释均已过时：实际部署在 `/home/wyw/homepage`，admin 密码每次启动都同步。以 web/app.py 的 `DEFAULT_CONFIG` 和 deploy/homepage.service 为准。
 - 上游服务绑 `127.0.0.1`；直接对公网监听会绕过登录门。
 - `routes_repo/` 是未接入的半成品，没有任何加载器引用它；app.py 末尾的 `sys.modules["app"]` 别名为其动态加载预留，保留即可（无副作用）。
 
